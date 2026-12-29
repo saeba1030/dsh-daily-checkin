@@ -21,9 +21,9 @@
 # 如通过界面：设置 → 插件 → 安装本地插件 → 选择本目录
 ```
 
-也可以把 `D:\DSH\daily-checkin` 作为本地插件目录交给 DSH 的 `plugin_manager.install_bundle`。安装完成后刷新 Web GUI，侧栏会出现「游戏签到」。若未出现，请确认插件已启用并重载页面。更新源码后可在插件管理中关闭再启用，或刷新页面。
+也可以作为本地插件目录交给 DSH 的 `plugin_manager.install_bundle`。安装完成后刷新 Web GUI，侧栏会出现「游戏签到」。若未出现，请确认插件已启用并重载页面。更新源码后可在插件管理中关闭再启用，或刷新页面。
 
-插件没有第三方 npm 依赖，所有规则都在 `D:\DSH\daily-checkin\index.js` 中，前端在 `client.js`。
+插件没有第三方 npm 依赖，所有规则都在 `index.js` 中，前端在 `client.js`。
 
 ## 使用
 
@@ -111,7 +111,6 @@
 ## 开发与测试
 
 ```powershell
-cd D:\DSH\daily-checkin
 node --check index.js
 node --check client.js
 node --check browser-login.js

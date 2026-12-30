@@ -15,6 +15,13 @@ window.__ModuleLoader__.load({
       error: { label: '处理失败', tone: 'err' },
       unconfigured: { label: '未配置', tone: 'idle' },
     }
+    const EPIC_STATUS = {
+      signed: { label: '已入库', tone: 'ok' },
+      unsigned: { label: '可领取', tone: 'warn' },
+      unknown: { label: '待查询', tone: 'idle' },
+      error: { label: '处理失败', tone: 'err' },
+      unconfigured: { label: '未配置', tone: 'idle' },
+    }
 
     function NavIcon() {
       return h('svg', {
@@ -264,7 +271,7 @@ window.__ModuleLoader__.load({
       }
 
       function cardLabel(game) {
-        if (busy === `checkin:${game.id}`) return game.status === 'signed' ? '补签中…' : '签到中…'
+        if (busy === `checkin:${game.id}`) return game.id === 'epic' ? '领取中…' : (game.status === 'signed' ? '补签中…' : '签到中…')
         if (busy === `refresh:${game.id}`) return '查询中…'
         if (busy === `save:${game.id}`) return '保存中…'
         if (busy === `remove:${game.id}`) return '移除中…'
@@ -278,7 +285,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dc-heading' },
               h('div', { className: 'dc-eyebrow' }, 'DAILY CHECK-IN', h('span', { className: 'dc-eyebrow-dot' }), '日常托管'),
               h('h1', null, '游戏日常签到'),
-              h('p', null, '把每天重复的签到，收进一张清晰的清单。查看今天的状态，遗漏时再手动补上。'),
+              h('p', null, '把每天重复的签到和每周免费游戏，收进一张清晰的清单。查看今天的状态，遗漏时再手动补上。'),
             ),
             h('div', { className: 'dc-today' },
               h('span', { className: 'dc-today-label' }, '今天'),
@@ -301,21 +308,21 @@ window.__ModuleLoader__.load({
               )
             : null,
 
-          h('section', { className: 'dc-overview', 'aria-label': '今日签到概览' },
+          h('section', { className: 'dc-overview', 'aria-label': '今日进度概览' },
             h('div', { className: 'dc-overview-left' },
               h('div', { className: 'dc-overview-title' },
                 h('span', null, '今日进度'),
                 h('span', { className: 'dc-overview-count' }, signedCount, h('small', null, ` / ${configured.length}`)),
               ),
-              h('div', { className: 'dc-progress', role: 'progressbar', 'aria-label': '已签到进度', 'aria-valuemin': 0, 'aria-valuemax': configured.length || 1, 'aria-valuenow': signedCount },
+              h('div', { className: 'dc-progress', role: 'progressbar', 'aria-label': '已处理进度', 'aria-valuemin': 0, 'aria-valuemax': configured.length || 1, 'aria-valuenow': signedCount },
                 h('span', { className: 'dc-progress-fill', style: { width: `${progress}%` } }),
               ),
               h('p', { className: 'dc-overview-hint' },
                 configured.length === 0
-                  ? '还没有配置账号。原神、绝区零和鸣潮可以在卡片上一键打开官方登录窗口；异环支持手机号验证码登录，也可以手动粘贴凭据。'
+                  ? '还没有配置账号。原神、绝区零和鸣潮可以一键打开官方登录窗口；异环支持手机号验证码登录；Epic 登录后即可领取每周免费游戏。'
                   : signedCount === configured.length
-                    ? '已配置的游戏今天都签到了，明天见。'
-                    : `还有 ${configured.length - signedCount} 个已配置的游戏待签到。`,
+                    ? '已配置的项目今天都处理好了。'
+                    : `还有 ${configured.length - signedCount} 个已配置的项目待处理。`,
               ),
             ),
             h('div', { className: 'dc-overview-actions' },
@@ -326,18 +333,18 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button', className: 'dc-btn dc-btn-primary', disabled: working || configured.length === 0,
                 onClick: () => post('checkin', {}, 'checkin'),
-              }, busy === 'checkin' ? '正在依次签到…' : '全部签到'),
+              }, busy === 'checkin' ? '正在依次处理…' : '全部处理'),
             ),
           ),
 
-          h('section', { className: 'dc-prefs', 'aria-label': '自动签到设置' },
+          h('section', { className: 'dc-prefs', 'aria-label': '自动处理设置' },
             h('div', { className: 'dc-pref' },
               h('div', { className: 'dc-pref-text' },
-                h('div', { className: 'dc-pref-title' }, '每日自动签到'),
-                h('p', null, `每天 ${view.autoTime}（北京时间）自动处理已配置的游戏；若当时 DSH 未运行，会在之后打开时补执行。`),
+                h('div', { className: 'dc-pref-title' }, '每日自动处理'),
+                h('p', null, `每天 ${view.autoTime}（北京时间）自动处理已配置的项目（包括领取 Epic 当周的免费游戏）；若当时 DSH 未运行，会在之后打开时补执行。`),
               ),
               h(Toggle, {
-                checked: prefs.autoEnabled !== false, disabled: working, label: '每日自动签到',
+                checked: prefs.autoEnabled !== false, disabled: working, label: '每日自动处理',
                 onChange: value => post('settings', { autoEnabled: value }, 'settings'),
               }),
             ),
@@ -356,7 +363,8 @@ window.__ModuleLoader__.load({
 
           h('div', { className: 'dc-grid' },
             allGames.map(game => {
-              const state = STATUS[game.status] || STATUS.unknown
+              const oauthOnly = game.id === 'epic'
+              const state = (oauthOnly ? EPIC_STATUS : STATUS)[game.status] || STATUS.unknown
               const gameBusy = busy === `checkin:${game.id}` || busy === `refresh:${game.id}` || busy === `save:${game.id}` || busy === `remove:${game.id}`
               const label = cardLabel(game)
               const accentStyle = { '--dc-accent': game.accent }
@@ -364,8 +372,10 @@ window.__ModuleLoader__.load({
               const gameLogin = logins[game.id]
               const loginActive = Boolean(gameLogin && (gameLogin.status === 'starting' || gameLogin.status === 'waiting' || gameLogin.status === 'verifying'))
               const loginTone = gameLogin && gameLogin.status === 'saved' ? 'is-ok' : gameLogin && gameLogin.status === 'error' ? 'is-err' : 'is-active'
-              const supportsAutoLogin = game.id === 'genshin' || game.id === 'zzz' || game.id === 'wuwa' || game.id === 'nte'
-              const loginButtonLabel = game.id === 'nte'
+              const supportsAutoLogin = game.id === 'genshin' || game.id === 'zzz' || game.id === 'wuwa' || game.id === 'nte' || oauthOnly
+              const loginButtonLabel = oauthOnly
+                ? (game.configured ? '重新授权 Epic' : '登录 Epic')
+                : game.id === 'nte'
                 ? (game.configured ? '手机号重新获取' : '手机号登录获取')
                 : (game.configured ? '浏览器重新登录' : '浏览器登录获取')
               return h('article', { key: game.id, className: 'dc-card' + (game.configured ? '' : ' is-empty'), style: accentStyle, 'aria-labelledby': `dc-title-${game.id}` },
@@ -383,12 +393,12 @@ window.__ModuleLoader__.load({
                   ),
                 ),
                 h('p', { className: 'dc-message' }, game.message),
-                game.roles && game.roles.length > 1
-                  ? h('ul', { className: 'dc-roles', 'aria-label': '角色签到状态' },
+                game.roles && (game.roles.length > 1 || (oauthOnly && game.roles.length > 0))
+                  ? h('ul', { className: 'dc-roles', 'aria-label': oauthOnly ? '免费游戏领取状态' : '角色签到状态' },
                       game.roles.map((role, index) => h('li', { key: `${role.uid || index}` },
-                        h('span', { className: 'dc-role-name' }, role.name || '游戏角色'),
+                        h('span', { className: 'dc-role-name' }, role.name || (oauthOnly ? '免费游戏' : '游戏角色')),
                         h('span', { className: 'dc-role-uid' }, role.uid ? `UID ${role.uid}` : ''),
-                        h('span', { className: `dc-role-state ${role.signed === true ? 'is-ok' : role.signed === false ? 'is-warn' : 'is-idle'}` }, role.message || (role.signed === true ? '已签到' : role.signed === false ? '待签到' : '未知')),
+                        h('span', { className: `dc-role-state ${role.signed === true ? 'is-ok' : role.signed === false ? 'is-warn' : 'is-idle'}` }, role.message || (role.signed === true ? (oauthOnly ? '已入库' : '已签到') : role.signed === false ? (oauthOnly ? '可领取' : '待签到') : '未知')),
                       )),
                     )
                   : null,
@@ -454,7 +464,7 @@ window.__ModuleLoader__.load({
 
                 confirmRemove === game.id
                   ? h('div', { className: 'dc-remove-confirm', role: 'alertdialog', 'aria-label': `移除${game.label}凭据` },
-                      h('span', null, `移除后不会再查询或签到「${game.label}」，已保存的凭据将被删除。`),
+                      h('span', null, oauthOnly ? '移除后将删除本机保存的 Epic 授权凭据，不再自动查询或领取免费游戏。' : `移除后不会再查询或签到「${game.label}」，已保存的凭据将被删除。`),
                       h('div', { className: 'dc-confirm-buttons' },
                         h('button', { type: 'button', className: 'dc-btn dc-btn-small dc-btn-danger', disabled: working, onClick: () => removeCredential(game) }, busy === `remove:${game.id}` ? '移除中…' : '确认移除'),
                         h('button', { type: 'button', className: 'dc-btn dc-btn-small', disabled: working, onClick: () => setConfirmRemove('') }, '取消'),
@@ -469,9 +479,9 @@ window.__ModuleLoader__.load({
                           ? h('button', { type: 'button', className: 'dc-btn dc-btn-small', disabled: working || gameBusy, onClick: () => post('refresh', { games: [game.id] }, `refresh:${game.id}`) }, busy === `refresh:${game.id}` ? '查询中…' : '查询状态')
                           : null,
                         game.status !== 'signed'
-                          ? h('button', { type: 'button', className: 'dc-btn dc-btn-small dc-btn-primary', disabled: working || gameBusy, onClick: () => post('checkin', { game: game.id }, `checkin:${game.id}`) }, busy === `checkin:${game.id}` ? '处理中…' : (game.id === 'yysls' ? '立即签到' : '立即签到'))
+                          ? h('button', { type: 'button', className: 'dc-btn dc-btn-small dc-btn-primary', disabled: working || gameBusy, onClick: () => post('checkin', { game: game.id }, `checkin:${game.id}`) }, busy === `checkin:${game.id}` ? '处理中…' : (oauthOnly ? '立即领取' : '立即签到'))
                           : null,
-                        !editingThis
+                        !editingThis && !oauthOnly
                           ? h('button', { type: 'button', className: 'dc-btn dc-btn-small dc-btn-quiet', disabled: working, onClick: () => openEditor(game) }, '更新凭据')
                           : null,
                         supportsAutoLogin
@@ -487,16 +497,18 @@ window.__ModuleLoader__.load({
                         supportsAutoLogin
                           ? h('button', { type: 'button', className: 'dc-btn dc-btn-small dc-btn-primary', disabled: working || loginActive, onClick: () => startLogin(game) }, loginActive ? '登录进行中…' : loginButtonLabel)
                           : null,
-                        h('button', {
-                          type: 'button',
-                          className: supportsAutoLogin ? 'dc-btn dc-btn-small dc-btn-quiet' : 'dc-btn dc-btn-small dc-btn-primary',
-                          disabled: working, onClick: () => openEditor(game),
-                        }, supportsAutoLogin ? '手动粘贴凭据' : '配置凭据'),
+                        !oauthOnly
+                          ? h('button', {
+                              type: 'button',
+                              className: supportsAutoLogin ? 'dc-btn dc-btn-small dc-btn-quiet' : 'dc-btn dc-btn-small dc-btn-primary',
+                              disabled: working, onClick: () => openEditor(game),
+                            }, supportsAutoLogin ? '手动粘贴凭据' : '配置凭据')
+                          : null,
                       )
                     : null,
                   game.link
                     ? h('a', { className: 'dc-manual-link', href: game.link, target: '_blank', rel: 'noopener noreferrer', title: game.linkLabel || '打开签到页面' },
-                        h('span', null, game.id === 'wuwa' ? '打开库街区' : '手动打开签到页'),
+                        h('span', null, game.id === 'wuwa' ? '打开库街区' : oauthOnly ? '打开 Epic 免费游戏页' : '手动打开签到页'),
                         h('span', { 'aria-hidden': true }, '↗'),
                       )
                     : null,
@@ -509,7 +521,7 @@ window.__ModuleLoader__.load({
           ),
 
           h('footer', { className: 'dc-footer' },
-            h('p', null, '登录窗口使用系统默认浏览器的临时独立配置，关闭或完成后自动清理。签到请求由本机直接发往各游戏对应的官方或社区接口，接口可能随版本调整；遇到风控、验证码或活动变更时，请按提示手动处理。'),
+            h('p', null, '原神、绝区零和鸣潮的浏览器登录使用系统默认浏览器的临时独立配置，关闭或完成后自动清理；Epic 使用系统默认浏览器进行官方授权。签到和领取请求由本机直接发往各游戏对应的官方或社区接口，接口可能随版本调整；遇到风控、验证码或活动变更时，请按提示手动处理。'),
             h('p', { className: 'dc-footer-meta' }, 'DeepSeek Harness 本地插件 · 凭据仅保存在本机'),
           ),
         ),

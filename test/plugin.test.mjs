@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
 import { BrowserLoginManager, browserEngine, defaultBrowserExecutable, parseBrowserCommand, resolveLoginBrowser } from '../browser-login.js'
+import { generateEpicDpopJwk } from '../epic.js'
 import { apply } from '../index.js'
 import { loginNte, makeDs, nteEncrypt, nteSign, sendNteCode } from '../nte-login.js'
 
@@ -99,8 +100,8 @@ test('初始状态、CSRF、输入校验与凭据不回显', async () => {
     await t.post('settings', { autoEnabled: false })
     const state = await t.state()
     assert.equal(state.ok, true)
-    assert.equal(state.games.length, 5)
-    assert.deepEqual(state.games.map(game => game.id), ['genshin', 'wuwa', 'zzz', 'nte', 'yysls'])
+    assert.equal(state.games.length, 6)
+    assert.deepEqual(state.games.map(game => game.id), ['genshin', 'wuwa', 'zzz', 'nte', 'yysls', 'epic'])
     assert.ok(state.games.every(game => game.configured === false && game.status === 'unconfigured'))
     assert.equal(state.settings.autoEnabled, false)
     assert.equal(state.settings.autoMakeup, false)
@@ -749,6 +750,107 @@ test('异环手机号登录接口：发送验证码、冷却、登录并自动�
       assert.equal(remaining.status, 200)
     } finally { globalThis.fetch = realFetch }
   } finally { t.cleanup() }
+})
+
+test('Epic 免费游戏：仅官方授权可配置，状态查询与领取共用统一进度', async () => {
+  const t = harness()
+  try {
+    await t.post('settings', { autoEnabled: false })
+    let state = await t.state()
+    let epic = state.games.find(game => game.id === 'epic')
+    assert.equal(epic.oauth, true)
+    assert.equal(epic.configured, false)
+    assert.equal(epic.status, 'unconfigured')
+    const denied = await t.post('save', { game: 'epic', secret: 'refresh-token' })
+    assert.equal(denied.status, 400)
+    assert.equal(denied.body.error.code, 'login-required')
+    assert.equal(t.records.size, 0)
+
+    const now = Date.now()
+    const grant = {
+      secret: 'epic-refresh-secret', accessToken: 'epic-access-secret', tokenType: 'Bearer',
+      accessExpiresAt: now + 3600 * 1000, refreshExpiresAt: now + 86400 * 1000,
+      accountId: 'epic-account-1', displayName: 'Epic Tester', dpopJwk: generateEpicDpopJwk(), updatedAt: now,
+    }
+    t.records.set('daily-checkin/epic', { kind: 'grant', payload: grant })
+    state = await t.state()
+    epic = state.games.find(game => game.id === 'epic')
+    assert.equal(epic.configured, true)
+    assert.equal(epic.status, 'unknown')
+    assert.equal(epic.signed, null)
+    assert.ok(!JSON.stringify(state).includes('epic-refresh-secret'))
+    assert.ok(!JSON.stringify(state).includes('epic-access-secret'))
+
+    const offer = {
+      title: 'Epic Test Game', id: 'epic-offer-1', namespace: 'epic-ns-1',
+      productSlug: 'epic-test-game', urlSlug: 'epic-test-game', offerType: 'BASE_GAME',
+      isCodeRedemptionOnly: false, offerMappings: [{ pageType: 'productHome', pageSlug: 'epic-test-game' }],
+      price: { totalPrice: { originalPrice: 9900, discountPrice: 0, currencyCode: 'CNY' } },
+      promotions: { promotionalOffers: [{ promotionalOffers: [{
+        discountSetting: { discountPercentage: 0 },
+        startDate: new Date(now - 3600 * 1000).toISOString(),
+        endDate: new Date(now + 3600 * 1000).toISOString(),
+      }] }] },
+    }
+    let owned = false
+    let purchases = 0
+    let priceChecks = 0
+    mockFetch(({ url, init }) => {
+      if (url.hostname === 'store-site-backend-static-ipv4.ak.epicgames.com') return reply({ data: { Catalog: { searchStore: { elements: [offer] } } } })
+      if (url.pathname.endsWith('/entitlements')) {
+        assert.equal(init.headers.Authorization, 'Bearer epic-access-secret')
+        return reply(owned ? [{ namespace: 'epic-ns-1', catalogItemId: 'epic-offer-1', status: 'ACTIVE' }] : [])
+      }
+      if (url.hostname === 'launcher.store.epicgames.com' && url.pathname === '/graphql') {
+        priceChecks += 1
+        assert.match(init.headers['User-Agent'], /^EpicGamesLauncher\//)
+        return reply({ data: { Catalog: { catalogOffer: { id: 'epic-offer-1', title: 'Epic Test Game', price: { totalPrice: { originalPrice: 9900, discountPrice: 0, currencyCode: 'CNY' } } } } } })
+      }
+      if (url.pathname.endsWith('/quickPurchase')) {
+        purchases += 1
+        assert.equal(init.headers.Authorization, 'Bearer epic-access-secret')
+        owned = true
+        return reply({ purchaseResponse: { status: 'OK' } })
+      }
+      throw new Error(`unmocked request: ${url.href}`)
+    })
+
+    let result = await t.post('refresh', { games: ['epic'] })
+    assert.equal(result.status, 200, result.raw)
+    epic = result.body.state.games.find(game => game.id === 'epic')
+    assert.equal(epic.status, 'unsigned', epic.message)
+    assert.equal(epic.signed, false)
+    assert.equal(epic.roles[0].name, 'Epic Test Game')
+    assert.equal(epic.roles[0].signed, false)
+    assert.equal(epic.makeup, null)
+    assert.equal(purchases, 0)
+
+    result = await t.post('checkin', { game: 'epic' })
+    assert.equal(result.status, 200, result.raw)
+    epic = result.body.state.games.find(game => game.id === 'epic')
+    assert.equal(epic.status, 'signed', epic.message)
+    assert.equal(epic.signed, true)
+    assert.equal(epic.roles[0].signed, true)
+    assert.match(epic.message, /已领取 1 款免费游戏/)
+    assert.equal(purchases, 1)
+    assert.equal(priceChecks, 1)
+    assert.ok(!result.raw.includes('epic-access-secret'))
+    assert.ok(!result.raw.includes('epic-refresh-secret'))
+    const stateRaw = readFileSync(join(t.dir, 'daily-checkin', 'state.json'), 'utf8')
+    assert.equal(JSON.parse(stateRaw).results.epic.status, 'signed')
+    assert.ok(!stateRaw.includes('epic-access-secret'))
+    assert.ok(!stateRaw.includes('epic-refresh-secret'))
+
+    result = await t.post('checkin', { game: 'epic' })
+    assert.equal(result.status, 200, result.raw)
+    epic = result.body.state.games.find(game => game.id === 'epic')
+    assert.equal(epic.status, 'signed')
+    assert.match(epic.message, /均已入库.*无需重复领取/)
+    assert.equal(purchases, 1)
+  } finally {
+    t.cleanup()
+    globalThis.fetch = realFetch
+  }
 })
 
 test.after(() => { globalThis.fetch = realFetch; if (realHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = realHome })

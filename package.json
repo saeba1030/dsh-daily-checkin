@@ -1,8 +1,8 @@
 {
   "name": "@local/daily-checkin",
-  "version": "0.2.2",
+  "version": "0.3.2",
   "private": true,
-  "description": "游戏日常签到：在 DeepSeek Harness 中查看并签到现在原神、鸣潮、绝区零、异环与燕云十六声。",
+  "description": "游戏日常签到：在 DeepSeek Harness 中查看并签到现在原神、鸣潮、绝区零、异环与燕云十六声，并领取 Epic Games Store 每周免费游戏。",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -15,12 +15,13 @@
     "client.js",
     "browser-login.js",
     "nte-login.js",
+    "epic.js",
     "cordis.patch.yml",
     "icon.svg",
     "README.md"
   ],
   "engines": {
-    "dsh": "^0.4.0-rc.1"
+    "dsh": "^0.4.0-rc.2"
   },
   "dsh": {
     "bundle": {

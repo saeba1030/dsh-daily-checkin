@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { BrowserLoginManager, supportedLoginGame } from './browser-login.js'
+import { EpicLoginManager, epicCheck, epicClaim } from './epic.js'
 import { loginNte, randomNteDeviceId, sendNteCode } from './nte-login.js'
 
 export const inject = ['webServer', 'credentials']
@@ -44,6 +45,11 @@ const GAMES = [
     id: 'yysls', label: '燕云十六声', short: '燕', accent: '#8fce6d', kind: 'Token', credentialLabel: '小程序 access_token',
     link: null, linkLabel: '',
     help: '从微信小程序「燕云十六声官方」抓包取得请求里的 access_token（需抓包，较进阶，可能过期）。燕云目前没有公开的独立状态查询接口。',
+  },
+  {
+    id: 'epic', label: 'Epic 免费游戏', short: 'E', accent: '#8d96a8', kind: 'OAuth', credentialLabel: 'Epic 官方授权', oauth: true,
+    link: 'https://store.epicgames.com/zh-CN/free-games', linkLabel: '打开 Epic 免费游戏页面',
+    help: '点击卡片上的“登录 Epic”，在系统默认浏览器中登录 Epic 官方账号并确认授权。插件会保留续期所需的加密凭据，之后自动查询并领取当前正在免费的本周游戏；已入库的会跳过，领取前后都会核对免费价格。',
   },
 ]
 const GAME_MAP = new Map(GAMES.map(game => [game.id, game]))
@@ -827,6 +833,13 @@ export function apply (ctx, config = {}) {
       try { await runGame(gameId, 'check') } catch {}
     },
   })
+  const epicLoginManager = new EpicLoginManager({
+    onTokens: async credential => {
+      const game = GAME_MAP.get('epic')
+      await storeCredential(game, credential.secret, credential)
+      try { await runGame('epic', 'check') } catch {}
+    },
+  })
 
   try {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 })
@@ -899,10 +912,13 @@ export function apply (ctx, config = {}) {
         help: game.help,
         link: game.link,
         linkLabel: game.linkLabel,
+        oauth: game.oauth === true,
         configured,
         status: !configured ? 'unconfigured' : (usable ? stored.status : 'unknown'),
         signed: !configured ? null : (usable ? stored.signed : null),
-        message: !configured ? '尚未保存凭据，保存后即可查询与签到。' : (usable ? stored.message : '尚未查询今天的签到状态。'),
+        message: !configured
+          ? (game.id === 'epic' ? '尚未授权 Epic 账号，点击“登录 Epic”后即可查询免费游戏并领取。' : '尚未保存凭据，保存后即可查询与签到。')
+          : (usable ? stored.message : (game.id === 'epic' ? '尚未查询当前免费游戏的领取状态。' : '尚未查询今天的签到状态。')),
         checkedAt: usable ? stored.checkedAt : null,
         roles: usable ? stored.roles : [],
         makeup: usable ? stored.makeup : null,
@@ -920,7 +936,7 @@ export function apply (ctx, config = {}) {
       autoRunDate: state.autoRunDate,
       autoRunning,
       busy: [...busy],
-      logins: loginManager.status(),
+      logins: { ...loginManager.status(), ...epicLoginManager.status() },
       games,
     }
   }
@@ -941,7 +957,11 @@ export function apply (ctx, config = {}) {
     busy.add(gameId)
     try {
       let result
-      if (gameId === 'genshin' || gameId === 'zzz') {
+      if (gameId === 'epic') {
+        result = action === 'checkin'
+          ? await epicClaim(credential, { saveCredential: writeEpicCredential })
+          : await epicCheck(credential, { saveCredential: writeEpicCredential })
+      } else if (gameId === 'genshin' || gameId === 'zzz') {
         result = action === 'checkin' ? await myCheckin(gameId, credential) : await myCheck(gameId, credential)
       } else if (gameId === 'wuwa') {
         result = action === 'checkin'
@@ -1022,10 +1042,30 @@ export function apply (ctx, config = {}) {
     } else if (game.id === 'nte') {
       payload.deviceId = extra.deviceId || previous?.deviceId || randomUUID()
       payload.uid = extra.uid !== undefined ? String(extra.uid || '') : (previous?.uid || '')
+    } else if (game.id === 'epic') {
+      const jwk = extra.dpopJwk || previous?.dpopJwk
+      if (!jwk || typeof jwk !== 'object' || typeof jwk.d !== 'string') {
+        throw new ApiError(400, 'invalid-credential', 'Epic 登录凭据不完整，请重新登录 Epic')
+      }
+      payload.dpopJwk = jwk
+      payload.accessToken = typeof extra.accessToken === 'string' ? extra.accessToken : ''
+      payload.tokenType = 'Bearer'
+      payload.accessExpiresAt = Number.isFinite(extra.accessExpiresAt) ? extra.accessExpiresAt : 0
+      payload.refreshExpiresAt = Number.isFinite(extra.refreshExpiresAt) ? extra.refreshExpiresAt : null
+      payload.accountId = String(extra.accountId || previous?.accountId || '')
+      payload.displayName = String(extra.displayName || previous?.displayName || 'Epic 账号').slice(0, 120)
+      payload.updatedAt = Number.isFinite(extra.updatedAt) ? extra.updatedAt : Date.now()
     }
     await ctx.credentials.modifyRecord(credKey(game.id), async () => ({ kind: 'grant', payload }))
     delete state.results[game.id]
     persist()
+  }
+
+  async function writeEpicCredential (next) {
+    if (!next || typeof next !== 'object' || typeof next.secret !== 'string' || !next.dpopJwk) {
+      throw new Error('Epic 登录凭据更新失败：数据不完整，请重新登录 Epic')
+    }
+    await ctx.credentials.modifyRecord(credKey('epic'), async () => ({ kind: 'grant', payload: { ...next, tokenType: 'Bearer' } }))
   }
 
   async function handleApi (req, res) {
@@ -1079,20 +1119,28 @@ export function apply (ctx, config = {}) {
       if (action === 'save') {
         const game = GAME_MAP.get(body.game)
         if (!game) throw new ApiError(400, 'unknown-game', '未知的游戏')
+        if (game.id === 'epic') {
+          throw new ApiError(400, 'login-required', 'Epic 仅支持通过“登录 Epic”进行官方授权，不能手动粘贴凭据')
+        }
         const secret = cleanSecret(body.secret, game)
         await storeCredential(game, secret, game.id === 'nte' ? { uid: '' } : {})
         return sendJson(res, 200, { ok: true, state: await viewState() })
       }
       if (action === 'login/start') {
+        if (body.game === 'epic') {
+          if (disposed) throw new ApiError(409, 'disposed', '插件正在关闭，请稍后再试')
+          const login = await epicLoginManager.start()
+          return sendJson(res, 200, { ok: true, login, state: await viewState() })
+        }
         if (typeof body.game !== 'string' || !supportedLoginGame(body.game)) {
-          throw new ApiError(400, 'login-unsupported', '这个游戏暂不支持浏览器登录，请使用手动粘贴凭据')
+          throw new ApiError(400, 'login-unsupported', '这个游戏暂不支持自动登录，请使用手动粘贴凭据')
         }
         const login = await loginManager.start(body.game)
         return sendJson(res, 200, { ok: true, login, state: await viewState() })
       }
       if (action === 'login/cancel') {
         if (typeof body.game !== 'string') throw new ApiError(400, 'invalid-request', '缺少游戏标识')
-        const cancelled = loginManager.cancel(body.game)
+        const cancelled = body.game === 'epic' ? epicLoginManager.cancel() : loginManager.cancel(body.game)
         return sendJson(res, 200, { ok: true, cancelled, state: await viewState() })
       }
       if (action === 'nte/send-code') {
@@ -1144,6 +1192,7 @@ export function apply (ctx, config = {}) {
       if (action === 'remove') {
         const game = GAME_MAP.get(body.game)
         if (!game) throw new ApiError(400, 'unknown-game', '未知的游戏')
+        if (game.id === 'epic') epicLoginManager.cancel()
         await ctx.credentials.deleteRecord(credKey(game.id))
         delete state.results[game.id]
         persist()
@@ -1184,6 +1233,7 @@ export function apply (ctx, config = {}) {
       if (autoBoot) clearTimeout(autoBoot)
       ntePending = null
       loginManager.dispose()
+      epicLoginManager.dispose()
       try { disposeRoute() } catch {}
     }
   })
